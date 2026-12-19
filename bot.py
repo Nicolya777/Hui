@@ -6,13 +6,12 @@ from aiogram import Bot, Dispatcher, F, types
 from aiogram.filters import Command, CommandObject
 from aiogram.exceptions import TelegramBadRequest
 
-# 👇 ВСТАВЬТЕ ВАШ ТОКЕН СЮДА (получить можно у @BotFather в Telegram)
+# 👇 ВСТАВЬ СЮДА СВОЙ ТОКЕН ОТ @BotFather
 BOT_TOKEN = "9230501743:AAFcnDDIZ619TfvUWqbwgOT1hwvY_gZBijk"
 
 DB_FILE = "players.json"
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
-
 
 # --- Работа с базой данных (JSON) ---
 def load_db() -> dict:
@@ -24,11 +23,9 @@ def load_db() -> dict:
     except json.JSONDecodeError:
         return {}
 
-
 def save_db(data: dict):
     with open(DB_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=4)
-
 
 def format_player(user_data: dict, mention: bool = False) -> str:
     """Форматирует имя игрока. Если mention=True, делает кликабельную ссылку."""
@@ -42,6 +39,23 @@ def format_player(user_data: dict, mention: bool = False) -> str:
     else:
         return f"{name} (@{username})" if username else name
 
+# --- Команда /reg (быстрая регистрация в рулетку) ---
+@dp.message(Command("reg"), F.chat.type.in_({"group", "supergroup"}), F.from_user)
+async def cmd_reg(message: types.Message):
+    if message.from_user.is_bot:
+        return
+
+    db = load_db()
+    chat_id = str(message.chat.id)
+    user_id = str(message.from_user.id)
+
+    db.setdefault(chat_id, {})[user_id] = {
+        "id": message.from_user.id,
+        "name": message.from_user.full_name,
+        "username": message.from_user.username
+    }
+    save_db(db)
+    await message.reply(f"✅ <b>{message.from_user.full_name}</b>, ты в списке рулетки!", parse_mode="HTML")
 
 # --- Команда /roulette ---
 @dp.message(Command("roulette"), F.chat.type.in_({"group", "supergroup"}))
@@ -56,7 +70,7 @@ async def cmd_roulette(message: types.Message, command: CommandObject):
     players = list(db.get(chat_id, {}).values())
 
     if len(players) < 2:
-        await message.reply("В базе этого чата пока слишком мало игроков (нужно минимум 2). Пообщайтесь немного в чате!")
+        await message.reply("В базе этого чата пока слишком мало игроков (нужно минимум 2). Напишите /reg или пообщайтесь в чате!")
         return
 
     # Отправляем стартовое сообщение
@@ -69,7 +83,6 @@ async def cmd_roulette(message: types.Message, command: CommandObject):
         random_player = random.choice(players)
         new_text = f"🎰 <b>Вопрос:</b> {question}\n\n🎲 Крутим... <b>{format_player(random_player)}</b>"
         
-        # Защита от ошибки Telegram, если рандом дважды подряд выбрал одного и того же игрока
         if new_text != last_text:
             try:
                 await status_msg.edit_text(new_text, parse_mode="HTML")
@@ -87,17 +100,15 @@ async def cmd_roulette(message: types.Message, command: CommandObject):
     try:
         photos = await bot.get_user_profile_photos(user_id=winner["id"], limit=1)
         if photos.total_count > 0:
-            # Берем самую свежую аватарку (последний элемент в массиве размеров — лучшее качество)
             photo_file_id = photos.photos[0][-1].file_id
             await message.answer_photo(photo=photo_file_id, caption=final_caption, parse_mode="HTML")
-            await status_msg.delete()  # Удаляем промежуточное сообщение с крутилкой
+            await status_msg.delete()
             return
     except Exception:
-        pass  # Если юзер закрыл профиль или возникла ошибка API — идем в запасной вариант
+        pass
 
-    # Запасной вариант (если аватарки нет или она скрыта настройками приватности)
+    # Запасной вариант (если аватарка скрыта или её нет)
     await status_msg.edit_text(final_caption, parse_mode="HTML")
-
 
 # --- Команда /players ---
 @dp.message(Command("players"), F.chat.type.in_({"group", "supergroup"}))
@@ -107,18 +118,16 @@ async def cmd_players(message: types.Message):
     players = list(db.get(chat_id, {}).values())
 
     if not players:
-        await message.reply("Список игроков пока пуст. Напишите что-нибудь в чат!")
+        await message.reply("Список игроков пока пуст. Напишите /reg или отправьте любое сообщение в чат!")
         return
 
     lines = [f"{i}. {format_player(p)}" for i, p in enumerate(players, 1)]
     text = f"👥 <b>Участники рулетки ({len(players)}):</b>\n\n" + "\n".join(lines)
     await message.reply(text, parse_mode="HTML")
 
-
 # --- Фоновый сбор участников (должен стоять в самом низу, после команд) ---
 @dp.message(F.chat.type.in_({"group", "supergroup"}), F.from_user)
 async def track_users(message: types.Message):
-    # Игнорируем других ботов
     if message.from_user.is_bot:
         return
 
@@ -135,17 +144,13 @@ async def track_users(message: types.Message):
         "username": message.from_user.username
     }
 
-    # Записываем в файл только если игрок новый или сменил имя/юзернейм
     if db[chat_id].get(user_id) != user_data:
         db[chat_id][user_id] = user_data
         save_db(db)
 
-
 async def main():
-    # Пропускаем старые сообщения, накопившиеся пока бот был выключен
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
-
 
 if __name__ == "__main__":
     asyncio.run(main())
